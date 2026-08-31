@@ -409,6 +409,11 @@ file_t *FS_SysOpen( const char *filepath, const char *mode )
 
 	file = (file_t *)Mem_Calloc( fs_mempool, sizeof( *file ));
 	file->filetime = memfile ? 0 : FS_SysFileTime( filepath );
+#if XASH_EMSCRIPTEN
+	file->mod = mod | opt;
+	if( !memfile )
+		file->filepath = copystring( filepath );
+#endif
 	file->ungetc = EOF;
 	file->handle = fd;
 
@@ -486,7 +491,9 @@ TODO: make this non-fatal
 */
 int FS_SetCurrentDirectory( const char *path )
 {
-#if XASH_WIN32
+#if XASH_EMSCRIPTEN
+	return true;
+#elif XASH_WIN32
 	if( !SetCurrentDirectoryW( FS_PathToWideChar( path )))
 	{
 		const DWORD fm_flags = FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_MAX_WIDTH_MASK;

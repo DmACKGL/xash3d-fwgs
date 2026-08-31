@@ -25,6 +25,12 @@ GNU General Public License for more details.
 #include <SDL_thread.h>
 #endif
 
+#if XASH_LIB_OUTPUT
+#include "platform/lib/net_lib.h"
+#elif XASH_EMSCRIPTEN
+#include "platform/emscripten/net_emscripten.h"
+#endif
+
 #define NET_USE_FRAGMENTS
 
 #define MAX_LOOPBACK		4
@@ -1441,6 +1447,23 @@ qboolean NET_GetPacket( netsrc_t sock, netadr_t *from, byte *data, size_t *lengt
 	}
 }
 
+#if defined( NET_USE_SEND_BATCH ) && !XASH_LIB_OUTPUT && !XASH_EMSCRIPTEN
+static int sendto_batch( int socket, char *packets[], int sizes[], int count, int flags, const struct sockaddr_storage *to, int tolen )
+{
+	int i, ret, total_sent = 0;
+
+	for( i = 0; i < count; i++ )
+	{
+		ret = sendto( socket, packets[i], sizes[i], flags, (const struct sockaddr *)to, tolen );
+		if( ret < 0 )
+			return ret;
+		total_sent += ret;
+	}
+
+	return total_sent;
+}
+#endif
+
 /*
 ==================
 NET_SendLong
@@ -1454,13 +1477,71 @@ static int NET_SendLong( netsrc_t sock, int net_socket, const char *buf, size_t 
 	// do we need to break this packet up?
 	if( splitsize > sizeof( SPLITPACKET ) && sock == NS_SERVER && len > splitsize )
 	{
-		char		packet[SPLITPACKET_MAX_SIZE];
+		if( splitsize > SPLITPACKET_MAX_SIZE )
+			return -1;
+
 		int body_size = splitsize - sizeof( SPLITPACKET );
 
 		net.sequence_number++;
 		if( net.sequence_number <= 0 )
 			net.sequence_number = 1;
 
+#ifdef NET_USE_SEND_BATCH
+		{
+			char **packets;
+			char *packet_storage;
+			int *sizes;
+			int packet_count = (len + body_size - 1) / body_size;
+			int packet_number;
+			int ret;
+
+			if( packet_count <= 0 || packet_count > 255 || splitsize > INT_MAX )
+				return -1;
+
+			packets = malloc( packet_count * sizeof( *packets ));
+			sizes = malloc( packet_count * sizeof( *sizes ));
+			packet_storage = malloc( packet_count * splitsize );
+			if( !packets || !sizes || !packet_storage )
+			{
+				free( packets );
+				free( sizes );
+				free( packet_storage );
+				return -1;
+			}
+
+			for( packet_number = 0; packet_number < packet_count; packet_number++ )
+			{
+				SPLITPACKET *split;
+				size_t offset = packet_number * (size_t)body_size;
+				int size = Q_min( body_size, len - offset );
+
+				packets[packet_number] = packet_storage + packet_number * splitsize;
+				sizes[packet_number] = size + sizeof( *split );
+				split = (SPLITPACKET *)packets[packet_number];
+				split->sequence_number = net.sequence_number;
+				split->net_id = NET_HEADER_SPLITPACKET;
+				split->packet_id = (packet_number << 8) + packet_count;
+				memcpy( packets[packet_number] + sizeof( *split ), buf + offset, size );
+
+				if( net_showpackets.value == 3.0f )
+				{
+					netadr_t adr;
+
+					memset( &adr, 0, sizeof( adr ));
+					NET_SockadrToNetadr( to, &adr );
+					Con_Printf( "Sending split %i of %i with %i bytes and seq %i to %s\n",
+						packet_number + 1, packet_count, size, net.sequence_number, NET_AdrToString( adr ));
+				}
+			}
+
+			ret = sendto_batch( net_socket, packets, sizes, packet_count, flags, to, tolen );
+			free( packet_storage );
+			free( sizes );
+			free( packets );
+			return ret;
+		}
+#else
+		char packet[SPLITPACKET_MAX_SIZE];
 		SPLITPACKET *pPacket = (SPLITPACKET *)packet;
 		pPacket->sequence_number = net.sequence_number;
 		pPacket->net_id = NET_HEADER_SPLITPACKET;
@@ -1496,6 +1577,7 @@ static int NET_SendLong( netsrc_t sock, int net_socket, const char *buf, size_t 
 		}
 
 		return total_sent;
+#endif
 	}
 	else
 #endif

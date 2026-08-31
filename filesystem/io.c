@@ -37,6 +37,10 @@ GNU General Public License for more details.
 #include "filesystem_internal.h"
 #include "common/com_strings.h"
 
+#if XASH_EMSCRIPTEN
+#include <emscripten.h>
+#endif
+
 #define FILE_COPY_SIZE		(1024 * 1024)
 
 static void FS_Purge( file_t *file )
@@ -140,6 +144,23 @@ int FS_Close( file_t *file )
 		inflateEnd( &file->ztk->zstream );
 		Mem_Free( file->ztk );
 	}
+
+#if XASH_EMSCRIPTEN
+	if( file->filepath )
+	{
+		if( FBitSet( file->mod, O_WRONLY ) || FBitSet( file->mod, O_RDWR ))
+		{
+			EM_ASM({
+				Module.callbacks?.fsSyncRequired?.({
+					path: UTF8ToString($0),
+					op: 'write'
+				});
+			}, file->filepath );
+		}
+
+		Mem_Free( file->filepath );
+	}
+#endif
 
 	Mem_Free( file );
 	return 0;
@@ -1018,6 +1039,15 @@ qboolean GAME_EXPORT FS_Delete( const char *path )
 		Con_Printf( "%s: failed to delete file %s (%s): %s\n", __func__, real_path, path, strerror( errno ));
 		return false;
 	}
+
+#if XASH_EMSCRIPTEN
+	EM_ASM({
+		Module.callbacks?.fsSyncRequired?.({
+			path: UTF8ToString($0),
+			op: 'delete'
+		});
+	}, real_path );
+#endif
 
 	return true;
 }
